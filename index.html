@@ -3,12 +3,13 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>100% Pure WebRTC (No Servers)</title>
+    <title>WebRTC Tic-Tac-Toe (STUN Edition)</title>
     <style>
         body { font-family: -apple-system, system-ui, sans-serif; text-align: center; background: #fafafa; margin: 0; padding: 20px; }
-        .box { max-width: 450px; margin: 0 auto; background: white; padding: 20px; border-radius: 12px; border: 1px solid #ccc; }
+        .box { max-width: 450px; margin: 0 auto; background: white; padding: 20px; border-radius: 12px; border: 1px solid #ccc; box-shadow: 0 4px 10px rgba(0,0,0,0.05); }
         textarea { width: 95%; height: 90px; font-family: monospace; font-size: 11px; margin: 10px 0; padding: 5px; box-sizing: border-box; }
         button { padding: 10px 16px; font-weight: bold; font-size: 14px; margin: 5px; cursor: pointer; border-radius: 6px; border: 1px solid #aaa; background: #f0f0f0; }
+        button.primary { background: #007bff; color: white; border-color: #0069d9; }
         .grid { display: grid; grid-template-columns: repeat(3, 80px); grid-gap: 8px; justify-content: center; margin: 20px auto; }
         .cell { width: 80px; height: 80px; background: #f8f9fa; border: 2px solid #dee2e6; font-size: 36px; font-weight: bold; line-height: 80px; cursor: pointer; user-select: none; border-radius: 8px; }
         #status { font-weight: bold; margin: 15px 0; color: #333; }
@@ -18,25 +19,26 @@
 <body>
 
 <div class="box">
-    <h2>Крестики-Нолики (100% Без серверов)</h2>
-    <div id="status">Разрешите доступ к камере (требуется для P2P на iOS) и выберите роль</div>
+    <h2>Крестики-Нолики (WebRTC + STUN)</h2>
+    <div id="status">Выберите вашу роль для старта</div>
 
     <div id="setup-area">
         <div class="step">
-            <b>Шаг 1: Выберите роль</b><br>
-            <button onclick="startAsHost()">Я Хост (Х)</button>
-            <button onclick="startAsGuest()">Я Гость (О)</button>
+            <b>Шаг 1: Роль в игре</b><br>
+            <button onclick="startAsHost()">Я Хост (Играю за Х)</button>
+            <button onclick="startAsGuest()">Я Гость (Играю за О)</button>
         </div>
 
         <div class="step" id="step-generate" style="display:none;">
-            <b id="label-output">Скопируйте ваш код и отправьте другу:</b><br>
+            <b id="label-output">Скопируйте ваш код и отправьте его другу:</b><br>
             <textarea id="output-sdp" readonly onclick="this.select()"></textarea>
+            <button onclick="navigator.clipboard.writeText(document.getElementById('output-sdp').value)">Скопировать текст</button>
         </div>
 
         <div class="step" id="step-input" style="display:none;">
             <b id="label-input">Вставьте код от друга:</b><br>
             <textarea id="input-sdp" placeholder="Вставьте код сюда..."></textarea><br>
-            <button onclick="handleInputSDP()">Применить код</button>
+            <button class="primary" onclick="handleInputSDP()">Применить код друга</button>
         </div>
     </div>
 
@@ -54,8 +56,10 @@
 </div>
 
 <script>
-    // МЫ ДЕЙСТВИТЕЛЬНО ИСПОЛЬЗУЕМ 0 СЕРВЕРОВ. Массив пуст.
-    const rtcConfig = { iceServers: [] };
+    // Публичный STUN-сервер от Google. Помогает браузерам определить свои публичные порты.
+    const rtcConfig = {
+        iceServers: [{ urls: 'stun:://google.com' }]
+    };
 
     let pc = new RTCPeerConnection(rtcConfig);
     let dataChannel = null;
@@ -63,49 +67,34 @@
     let currentTurn = 'X';
     let boardState = ["", "", "", "", "", "", "", "", ""];
 
-    // Запрашиваем пустой поток камеры исключительно ради разблокировки реального IP в Safari
-    async function unlockLocalIP() {
-        try {
-            const stream = await navigator.mediaDevices.getUserMedia({ video: true });
-            // Сразу выключаем камеру, она нам больше не нужна
-            stream.getTracks().forEach(track => track.stop());
-        } catch (e) {
-            console.log("Доступ к камере отклонен, код может содержать .local адрес");
-        }
-    }
-
     // --- ИГРОК 1 (ХОСТ) ---
-    async function startAsHost() {
+    function startAsHost() {
         myRole = 'X';
         showSteps(true, true);
-        document.getElementById('status').innerText = "Активация P2P...";
-
-        await unlockLocalIP(); // Обход защиты iOS
+        document.getElementById('label-input').innerText = "Шаг 3: Вставьте ОТВЕТНЫЙ код от Гостя:";
+        document.getElementById('status').innerText = "Генерация кода приглашения...";
 
         dataChannel = pc.createDataChannel("gameChannel");
         setupDataChannel();
 
         pc.createOffer()
-            .then(function(offer) { return pc.setLocalDescription(offer); })
-            .then(function() {
-                // Ждем сборки локального адреса
-                pc.onicecandidate = function(event) {
-                    if (event.candidate === null) {
-                        document.getElementById('output-sdp').value = btoa(JSON.stringify(pc.localDescription));
-                        document.getElementById('status').innerText = "Код готов! Отправьте его Гостю.";
-                    }
-                };
-            });
+            .then(function(offer) { return pc.setLocalDescription(offer); });
+
+        // Ждем, пока STUN-сервер поможет собрать сетевые маршруты
+        pc.onicecandidate = function(event) {
+            if (event.candidate === null) {
+                document.getElementById('output-sdp').value = btoa(JSON.stringify(pc.localDescription));
+                document.getElementById('status').innerText = "Код готов! Отправьте его Гостю и ждите от него ответный код.";
+            }
+        };
     }
 
     // --- ИГРОК 2 (ГОСТЬ) ---
-    async function startAsGuest() {
+    function startAsGuest() {
         myRole = 'O';
         showSteps(false, true);
-        document.getElementById('label-input').innerText = "Вставьте код от Хоста:";
+        document.getElementById('label-input').innerText = "Шаг 2: Вставьте код приглашения от Хоста:";
         document.getElementById('status').innerText = "Ожидание кода от Хоста";
-
-        await unlockLocalIP(); // Обход защиты iOS
 
         pc.ondatachannel = function(event) {
             dataChannel = event.channel;
@@ -113,37 +102,42 @@
         };
     }
 
-    // --- ОБМЕН СИГНАЛАМИ ---
+    // --- ОБМЕН СИГНАЛАМИ (СИГНАЛИНГ) ---
     function handleInputSDP() {
         const rawInput = document.getElementById('input-sdp').value.trim();
-        if (!rawInput) return;
+        if (!rawInput) return alert("Поле ввода пустое!");
 
         try {
             const parsedSDP = JSON.parse(atob(rawInput));
 
+            // Если мы Гость и еще не устанавливали удаленное описание
             if (myRole === 'O' && !pc.remoteDescription) {
                 pc.setRemoteDescription(new RTCSessionDescription(parsedSDP))
                     .then(function() { return pc.createAnswer(); })
-                    .then(function(answer) { return pc.setLocalDescription(answer); })
-                    .then(function() {
-                        pc.onicecandidate = function(event) {
-                            if (event.candidate === null) {
-                                showSteps(true, true);
-                                document.getElementById('label-output').innerText = "Ваш ответный код (отправьте Хосту):";
-                                document.getElementById('output-sdp').value = btoa(JSON.stringify(pc.localDescription));
-                                document.getElementById('status').innerText = "Отправьте ответный код Хосту.";
-                            }
-                        };
+                    .then(function(answer) { return pc.setLocalDescription(answer); });
+
+                pc.onicecandidate = function(event) {
+                    if (event.candidate === null) {
+                        showSteps(true, false); // Показываем только сгенерированный ответ
+                        document.getElementById('label-output').innerText = "Ваш ответный код (отправьте Хосту):";
+                        document.getElementById('output-sdp').value = btoa(JSON.stringify(pc.localDescription));
+                        document.getElementById('status').innerText = "Передайте этот ответный код Хосту.";
+                    }
+                };
+            }
+            // Если мы Хост и закрываем соединение полученным ответом
+            else if (myRole === 'X') {
+                pc.setRemoteDescription(new RTCSessionDescription(parsedSDP))
+                    .catch(function(err) {
+                        alert("Ошибка применения кода! Убедитесь, что вы вставили код Гостя, а не свой собственный.");
                     });
-            } else {
-                pc.setRemoteDescription(new RTCSessionDescription(parsedSDP));
             }
         } catch(e) {
-            alert("Ошибка кода!");
+            alert("Критическая ошибка чтения кода. Скопируйте текст полностью без лишних пробелов.");
         }
     }
 
-    // --- РАБОТА КАНАЛА ---
+    // --- РАБОТА КАНАЛА ПЕРЕДАЧИ ДАННЫХ ---
     function setupDataChannel() {
         dataChannel.onopen = function() {
             document.getElementById('setup-area').style.display = 'none';
@@ -184,11 +178,16 @@
     }
 
     function checkWinner() {
-        const wins = [[0,1,2], [3,4,5], [6,7,8], [0,3,6], [1,4,7], [2,5,8], [0,4,8], [2,4,6]];
+        const wins = [
+            [0, 1, 2], [3, 4, 5], [6, 7, 8], // Горизонтали
+            [0, 3, 6], [1, 4, 7], [2, 5, 8], // Вертикали
+            [0, 4, 8], [2, 4, 6]             // Диагонали
+        ];
         for (let i = 0; i < wins.length; i++) {
             const p = wins[i];
             if (boardState[p[0]] && boardState[p[0]] === boardState[p[1]] && boardState[p[0]] === boardState[p[2]]) {
                 document.getElementById('status').innerText = "Победил: " + boardState[p[0]] + "! 🎉";
+                dataChannel.close();
                 return;
             }
         }
