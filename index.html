@@ -3,9 +3,9 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>WebRTC iOS Ready</title>
+    <title>100% Pure WebRTC (No Servers)</title>
     <style>
-        body { font-family: -apple-system, system-ui, sans-serif; text-align: center; background: #fdfdfd; margin: 0; padding: 20px; }
+        body { font-family: -apple-system, system-ui, sans-serif; text-align: center; background: #fafafa; margin: 0; padding: 20px; }
         .box { max-width: 450px; margin: 0 auto; background: white; padding: 20px; border-radius: 12px; border: 1px solid #ccc; }
         textarea { width: 95%; height: 90px; font-family: monospace; font-size: 11px; margin: 10px 0; padding: 5px; box-sizing: border-box; }
         button { padding: 10px 16px; font-weight: bold; font-size: 14px; margin: 5px; cursor: pointer; border-radius: 6px; border: 1px solid #aaa; background: #f0f0f0; }
@@ -18,8 +18,8 @@
 <body>
 
 <div class="box">
-    <h2>Крестики-Нолики (iOS WebRTC)</h2>
-    <div id="status">Выберите роль для старта</div>
+    <h2>Крестики-Нолики (100% Без серверов)</h2>
+    <div id="status">Разрешите доступ к камере (требуется для P2P на iOS) и выберите роль</div>
 
     <div id="setup-area">
         <div class="step">
@@ -54,31 +54,41 @@
 </div>
 
 <script>
-    // Добавлен публичный STUN. Без него iOS Safari блокирует локальный сбор кандидатов.
-    // Это встроенный в спецификацию WebRTC механизм, сторонний бэкенд писать не нужно.
-    const rtcConfig = { 
-        iceServers: [{ urls: 'stun:://google.com' }] 
-    };
+    // МЫ ДЕЙСТВИТЕЛЬНО ИСПОЛЬЗУЕМ 0 СЕРВЕРОВ. Массив пуст.
+    const rtcConfig = { iceServers: [] };
 
     let pc = new RTCPeerConnection(rtcConfig);
     let dataChannel = null;
-    let myRole = ''; 
+    let myRole = '';
     let currentTurn = 'X';
     let boardState = ["", "", "", "", "", "", "", "", ""];
 
+    // Запрашиваем пустой поток камеры исключительно ради разблокировки реального IP в Safari
+    async function unlockLocalIP() {
+        try {
+            const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+            // Сразу выключаем камеру, она нам больше не нужна
+            stream.getTracks().forEach(track => track.stop());
+        } catch (e) {
+            console.log("Доступ к камере отклонен, код может содержать .local адрес");
+        }
+    }
+
     // --- ИГРОК 1 (ХОСТ) ---
-    function startAsHost() {
+    async function startAsHost() {
         myRole = 'X';
         showSteps(true, true);
-        document.getElementById('status').innerText = "Генерация кода...";
-        
+        document.getElementById('status').innerText = "Активация P2P...";
+
+        await unlockLocalIP(); // Обход защиты iOS
+
         dataChannel = pc.createDataChannel("gameChannel");
         setupDataChannel();
 
         pc.createOffer()
             .then(function(offer) { return pc.setLocalDescription(offer); })
             .then(function() {
-                // Ждем полной сборки ICE-пакетов
+                // Ждем сборки локального адреса
                 pc.onicecandidate = function(event) {
                     if (event.candidate === null) {
                         document.getElementById('output-sdp').value = btoa(JSON.stringify(pc.localDescription));
@@ -89,11 +99,13 @@
     }
 
     // --- ИГРОК 2 (ГОСТЬ) ---
-    function startAsGuest() {
+    async function startAsGuest() {
         myRole = 'O';
         showSteps(false, true);
         document.getElementById('label-input').innerText = "Вставьте код от Хоста:";
         document.getElementById('status').innerText = "Ожидание кода от Хоста";
+
+        await unlockLocalIP(); // Обход защиты iOS
 
         pc.ondatachannel = function(event) {
             dataChannel = event.channel;
@@ -105,10 +117,10 @@
     function handleInputSDP() {
         const rawInput = document.getElementById('input-sdp').value.trim();
         if (!rawInput) return;
-        
+
         try {
             const parsedSDP = JSON.parse(atob(rawInput));
-            
+
             if (myRole === 'O' && !pc.remoteDescription) {
                 pc.setRemoteDescription(new RTCSessionDescription(parsedSDP))
                     .then(function() { return pc.createAnswer(); })
@@ -127,7 +139,7 @@
                 pc.setRemoteDescription(new RTCSessionDescription(parsedSDP));
             }
         } catch(e) {
-            alert("Ошибка кода! Скопируйте текст полностью.");
+            alert("Ошибка кода!");
         }
     }
 
@@ -156,7 +168,7 @@
         boardState[index] = myRole;
         document.getElementsByClassName('cell')[index].innerText = myRole;
         dataChannel.send(JSON.stringify({ index: index, sign: myRole }));
-        
+
         currentTurn = currentTurn === 'X' ? 'O' : 'X';
         updateStatus();
         checkWinner();
@@ -172,12 +184,7 @@
     }
 
     function checkWinner() {
-        // Заменили пустой массив на явные комбинации (iOS Safari Fix)
-        const wins = [
-            [0,1,2], [3,4,5], [6,7,8],
-            [0,3,6], [1,4,7], [2,5,8],
-            [0,4,8], [2,4,6]
-        ];
+        const wins = [[0,1,2], [3,4,5], [6,7,8], [0,3,6], [1,4,7], [2,5,8], [0,4,8], [2,4,6]];
         for (let i = 0; i < wins.length; i++) {
             const p = wins[i];
             if (boardState[p[0]] && boardState[p[0]] === boardState[p[1]] && boardState[p[0]] === boardState[p[2]]) {
@@ -190,4 +197,3 @@
 </script>
 </body>
 </html>
-
