@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>WebRTC iOS Ready</title>
+    <style>
+        body { font-family: -apple-system, system-ui, sans-serif; text-align: center; background: #fdfdfd; margin: 0; padding: 20px; }
+        .box { max-width: 450px; margin: 0 auto; background: white; padding: 20px; border-radius: 12px; border: 1px solid #ccc; }
+        textarea { width: 95%; height: 90px; font-family: monospace; font-size: 11px; margin: 10px 0; padding: 5px; box-sizing: border-box; }
+        button { padding: 10px 16px; font-weight: bold; font-size: 14px; margin: 5px; cursor: pointer; border-radius: 6px; border: 1px solid #aaa; background: #f0f0f0; }
+        .grid { display: grid; grid-template-columns: repeat(3, 80px); grid-gap: 8px; justify-content: center; margin: 20px auto; }
+        .cell { width: 80px; height: 80px; background: #f8f9fa; border: 2px solid #dee2e6; font-size: 36px; font-weight: bold; line-height: 80px; cursor: pointer; user-select: none; border-radius: 8px; }
+        #status { font-weight: bold; margin: 15px 0; color: #333; }
+        .step { border: 1px solid #ddd; padding: 12px; margin: 10px 0; text-align: left; border-radius: 8px; background: #fafafa; }
+    </style>
+</head>
+<body>
+
+<div class="box">
+    <h2>Крестики-Нолики (iOS WebRTC)</h2>
+    <div id="status">Выберите роль для старта</div>
+
+    <div id="setup-area">
+        <div class="step">
+            <b>Шаг 1: Выберите роль</b><br>
+            <button onclick="startAsHost()">Я Хост (Х)</button>
+            <button onclick="startAsGuest()">Я Гость (О)</button>
+        </div>
+
+        <div class="step" id="step-generate" style="display:none;">
+            <b id="label-output">Скопируйте ваш код и отправьте другу:</b><br>
+            <textarea id="output-sdp" readonly onclick="this.select()"></textarea>
+        </div>
+
+        <div class="step" id="step-input" style="display:none;">
+            <b id="label-input">Вставьте код от друга:</b><br>
+            <textarea id="input-sdp" placeholder="Вставьте код сюда..."></textarea><br>
+            <button onclick="handleInputSDP()">Применить код</button>
+        </div>
+    </div>
+
+    <div class="grid" id="board" style="display: none;">
+        <div class="cell" onclick="makeMove(0)"></div>
+        <div class="cell" onclick="makeMove(1)"></div>
+        <div class="cell" onclick="makeMove(2)"></div>
+        <div class="cell" onclick="makeMove(3)"></div>
+        <div class="cell" onclick="makeMove(4)"></div>
+        <div class="cell" onclick="makeMove(5)"></div>
+        <div class="cell" onclick="makeMove(6)"></div>
+        <div class="cell" onclick="makeMove(7)"></div>
+        <div class="cell" onclick="makeMove(8)"></div>
+    </div>
+</div>
+
+<script>
+    // Добавлен публичный STUN. Без него iOS Safari блокирует локальный сбор кандидатов.
+    // Это встроенный в спецификацию WebRTC механизм, сторонний бэкенд писать не нужно.
+    const rtcConfig = { 
+        iceServers: [{ urls: 'stun:://google.com' }] 
+    };
+
+    let pc = new RTCPeerConnection(rtcConfig);
+    let dataChannel = null;
+    let myRole = ''; 
+    let currentTurn = 'X';
+    let boardState = ["", "", "", "", "", "", "", "", ""];
+
+    // --- ИГРОК 1 (ХОСТ) ---
+    function startAsHost() {
+        myRole = 'X';
+        showSteps(true, true);
+        document.getElementById('status').innerText = "Генерация кода...";
+        
+        dataChannel = pc.createDataChannel("gameChannel");
+        setupDataChannel();
+
+        pc.createOffer()
+            .then(function(offer) { return pc.setLocalDescription(offer); })
+            .then(function() {
+                // Ждем полной сборки ICE-пакетов
+                pc.onicecandidate = function(event) {
+                    if (event.candidate === null) {
+                        document.getElementById('output-sdp').value = btoa(JSON.stringify(pc.localDescription));
+                        document.getElementById('status').innerText = "Код готов! Отправьте его Гостю.";
+                    }
+                };
+            });
+    }
+
+    // --- ИГРОК 2 (ГОСТЬ) ---
+    function startAsGuest() {
+        myRole = 'O';
+        showSteps(false, true);
+        document.getElementById('label-input').innerText = "Вставьте код от Хоста:";
+        document.getElementById('status').innerText = "Ожидание кода от Хоста";
+
+        pc.ondatachannel = function(event) {
+            dataChannel = event.channel;
+            setupDataChannel();
+        };
+    }
+
+    // --- ОБМЕН СИГНАЛАМИ ---
+    function handleInputSDP() {
+        const rawInput = document.getElementById('input-sdp').value.trim();
+        if (!rawInput) return;
+        
+        try {
+            const parsedSDP = JSON.parse(atob(rawInput));
+            
+            if (myRole === 'O' && !pc.remoteDescription) {
+                pc.setRemoteDescription(new RTCSessionDescription(parsedSDP))
+                    .then(function() { return pc.createAnswer(); })
+                    .then(function(answer) { return pc.setLocalDescription(answer); })
+                    .then(function() {
+                        pc.onicecandidate = function(event) {
+                            if (event.candidate === null) {
+                                showSteps(true, true);
+                                document.getElementById('label-output').innerText = "Ваш ответный код (отправьте Хосту):";
+                                document.getElementById('output-sdp').value = btoa(JSON.stringify(pc.localDescription));
+                                document.getElementById('status').innerText = "Отправьте ответный код Хосту.";
+                            }
+                        };
+                    });
+            } else {
+                pc.setRemoteDescription(new RTCSessionDescription(parsedSDP));
+            }
+        } catch(e) {
+            alert("Ошибка кода! Скопируйте текст полностью.");
+        }
+    }
+
+    // --- РАБОТА КАНАЛА ---
+    function setupDataChannel() {
+        dataChannel.onopen = function() {
+            document.getElementById('setup-area').style.display = 'none';
+            document.getElementById('board').style.display = 'grid';
+            updateStatus();
+        };
+
+        dataChannel.onmessage = function(event) {
+            const data = JSON.parse(event.data);
+            boardState[data.index] = data.sign;
+            document.getElementsByClassName('cell')[data.index].innerText = data.sign;
+            currentTurn = currentTurn === 'X' ? 'O' : 'X';
+            updateStatus();
+            checkWinner();
+        };
+    }
+
+    // --- ИГРОВОЙ ПРОЦЕСС ---
+    function makeMove(index) {
+        if (!dataChannel || dataChannel.readyState !== 'open' || currentTurn !== myRole || boardState[index] !== '') return;
+
+        boardState[index] = myRole;
+        document.getElementsByClassName('cell')[index].innerText = myRole;
+        dataChannel.send(JSON.stringify({ index: index, sign: myRole }));
+        
+        currentTurn = currentTurn === 'X' ? 'O' : 'X';
+        updateStatus();
+        checkWinner();
+    }
+
+    function showSteps(gen, inp) {
+        document.getElementById('step-generate').style.display = gen ? 'block' : 'none';
+        document.getElementById('step-input').style.display = inp ? 'block' : 'none';
+    }
+
+    function updateStatus() {
+        document.getElementById('status').innerText = currentTurn === myRole ? "Ваш ход!" : "Ход соперника...";
+    }
+
+    function checkWinner() {
+        // Заменили пустой массив на явные комбинации (iOS Safari Fix)
+        const wins = [
+            [0,1,2], [3,4,5], [6,7,8],
+            [0,3,6], [1,4,7], [2,5,8],
+            [0,4,8], [2,4,6]
+        ];
+        for (let i = 0; i < wins.length; i++) {
+            const p = wins[i];
+            if (boardState[p[0]] && boardState[p[0]] === boardState[p[1]] && boardState[p[0]] === boardState[p[2]]) {
+                document.getElementById('status').innerText = "Победил: " + boardState[p[0]] + "! 🎉";
+                return;
+            }
+        }
+        if (!boardState.includes('')) document.getElementById('status').innerText = "Ничья! 🤝";
+    }
+</script>
+</body>
+</html>
+
